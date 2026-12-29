@@ -1,2 +1,6 @@
-# Local environment configuration
+.DS_Store
+Thumbs.db
+*.log
 .env
+vendor/
+node_modules/

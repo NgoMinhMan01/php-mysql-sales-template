@@ -1,219 +1,145 @@
 <?php
-
-$pageTitle = 'Thêm sản phẩm';
-
-require_once '/var/www/src/config/database.php';
-
+require_once '/var/www/src/helpers/wms.php';
+wms_require_login(['ADMIN', 'MANAGER']);
 $error = '';
 
-$sqlCategories = "
-    SELECT CategoryID, CategoryName
-    FROM categories
-    ORDER BY CategoryName
-";
-$categories = $conn->query($sqlCategories);
-
-$sqlSuppliers = "
-    SELECT SupplierID, SupplierName
-    FROM suppliers
-    ORDER BY SupplierName
-";
-$suppliers = $conn->query($sqlSuppliers);
+$categories = $conn->query("SELECT category_id, category_name FROM categories ORDER BY category_name")->fetch_all(MYSQLI_ASSOC);
+$suppliers  = $conn->query("SELECT supplier_id, supplier_name FROM suppliers ORDER BY supplier_name")->fetch_all(MYSQLI_ASSOC);
+$warehouses = $conn->query("SELECT warehouse_id, warehouse_name FROM warehouses ORDER BY warehouse_id")->fetch_all(MYSQLI_ASSOC);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $productCode   = trim($_POST['product_code'] ?? '');
-    $productName   = trim($_POST['product_name'] ?? '');
-    $description   = trim($_POST['description'] ?? '');
-    $unit          = trim($_POST['unit'] ?? '');
-    $price         = (float) ($_POST['price'] ?? 0);
-    $stockQuantity = (int) ($_POST['stock_quantity'] ?? 0);
-    $categoryID    = (int) ($_POST['category_id'] ?? 0);
-    $supplierID    = (int) ($_POST['supplier_id'] ?? 0);
-    $isActive      = isset($_POST['is_active']) ? 1 : 0;
+    $sku    = trim($_POST['sku'] ?? '');
+    $name   = trim($_POST['product_name'] ?? '');
+    $catId  = (int) ($_POST['category_id'] ?? 0);
+    $supId  = (int) ($_POST['supplier_id'] ?? 0);
+    $unit   = trim($_POST['unit'] ?? '');
+    $buy    = (float) ($_POST['purchase_price'] ?? 0);
+    $sell   = (float) ($_POST['selling_price'] ?? 0);
+    $qty    = filter_var($_POST['quantity'] ?? 0, FILTER_VALIDATE_INT);
+    $whId   = (int) ($_POST['warehouse_id'] ?? 0);
+    $desc   = trim($_POST['description'] ?? '');
 
-    if ($productCode === '') {
-        $error = 'Mã sản phẩm không được để trống.';
-    } elseif ($productName === '') {
-        $error = 'Tên sản phẩm không được để trống.';
-    } elseif ($price < 0) {
-        $error = 'Giá sản phẩm không hợp lệ.';
-    } elseif ($stockQuantity < 0) {
-        $error = 'Số lượng tồn kho không hợp lệ.';
-    } elseif ($categoryID <= 0) {
-        $error = 'Vui lòng chọn danh mục.';
-    } elseif ($supplierID <= 0) {
-        $error = 'Vui lòng chọn nhà cung cấp.';
+    if ($sku === '' || $name === '' || $unit === '' || $catId <= 0 || $supId <= 0) {
+        $error = 'Vui lòng nhập đầy đủ mã hàng, tên sản phẩm, đơn vị tính, danh mục và nhà cung cấp.';
+    } elseif ($qty === false || $qty < 0) {
+        $error = 'Số lượng tồn kho phải là số nguyên không âm (>= 0).';
+    } elseif ($qty > 0 && $whId <= 0) {
+        $error = 'Vui lòng chọn kho lưu trữ cho số lượng tồn kho ban đầu.';
     }
 
     $imagePath = null;
     if ($error === '' && isset($_FILES['image']) && $_FILES['image']['error'] !== UPLOAD_ERR_NO_FILE) {
         if ($_FILES['image']['error'] !== UPLOAD_ERR_OK) {
-            $error = 'Tải ảnh lên thất bại (mã lỗi: ' . (int) $_FILES['image']['error'] . ').';
+            $error = 'Tải ảnh lên thất bại.';
         } else {
-            $allowedMime = [
-                'image/jpeg' => 'jpg',
-                'image/png'  => 'png',
-                'image/webp' => 'webp',
-                'image/gif'  => 'gif',
-            ];
-            $finfo = new finfo(FILEINFO_MIME_TYPE);
-            $mime = $finfo->file($_FILES['image']['tmp_name']);
-
-            if (!isset($allowedMime[$mime])) {
-                $error = 'Chỉ chấp nhận ảnh JPG, PNG, WEBP hoặc GIF.';
-            } elseif ($_FILES['image']['size'] > 2 * 1024 * 1024) {
-                $error = 'Dung lượng ảnh tối đa 2MB.';
+            $allowed = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp', 'image/gif' => 'gif'];
+            $mime = (new finfo(FILEINFO_MIME_TYPE))->file($_FILES['image']['tmp_name']);
+            if (!isset($allowed[$mime]) || $_FILES['image']['size'] > 2 * 1024 * 1024) {
+                $error = 'Chỉ chấp nhận tệp ảnh dung lượng tối đa 2MB.';
             } else {
-                $uploadDir = '/var/www/html/uploads/products/';
-                if (!is_dir($uploadDir)) {
-                    mkdir($uploadDir, 0775, true);
-                }
-                $fileName = uniqid('prod_', true) . '.' . $allowedMime[$mime];
-                if (move_uploaded_file($_FILES['image']['tmp_name'], $uploadDir . $fileName)) {
-                    $imagePath = '/uploads/products/' . $fileName;
-                } else {
-                    $error = 'Không thể lưu file ảnh lên máy chủ.';
+                $dir = '/var/www/html/uploads/products/';
+                if (!is_dir($dir)) mkdir($dir, 0775, true);
+                $fname = uniqid('prod_', true) . '.' . $allowed[$mime];
+                if (move_uploaded_file($_FILES['image']['tmp_name'], $dir . $fname)) {
+                    $imagePath = '/uploads/products/' . $fname;
                 }
             }
         }
     }
 
     if ($error === '') {
-        $sql = "
-            INSERT INTO products
-            (
-                ProductCode,
-                ProductName,
-                Description,
-                Image,
-                Unit,
-                Price,
-                StockQuantity,
-                IsActive,
-                SupplierID,
-                CategoryID
-            )
-            VALUES
-            (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ";
-
-        $stmt = $conn->prepare($sql);
-        $types = 'sssssdiiii';
-        $stmt->bind_param(
-            $types,
-            $productCode,
-            $productName,
-            $description,
-            $imagePath,
-            $unit,
-            $price,
-            $stockQuantity,
-            $isActive,
-            $supplierID,
-            $categoryID
-        );
-
-        if ($stmt->execute()) {
+        $inTx = false;
+        try {
+            $conn->begin_transaction(); $inTx = true;
+            $stmt = $conn->prepare("
+                INSERT INTO products (product_name, category_id, supplier_id, sku, unit, purchase_price, selling_price, quantity, description, image)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ");
+            $stmt->bind_param('siissddiss', $name, $catId, $supId, $sku, $unit, $buy, $sell, $qty, $desc, $imagePath);
+            $stmt->execute();
+            $productId = (int) $conn->insert_id;
             $stmt->close();
+
+            if ($whId > 0) {
+                $stmtInv = $conn->prepare("
+                    INSERT INTO inventory (warehouse_id, product_id, quantity_in_stock)
+                    VALUES (?, ?, ?)
+                    ON DUPLICATE KEY UPDATE quantity_in_stock = VALUES(quantity_in_stock)
+                ");
+                $stmtInv->bind_param('iii', $whId, $productId, $qty);
+                $stmtInv->execute();
+                $stmtInv->close();
+                wms_sync_product_total($conn, $productId);
+            }
+
+            wms_log($conn, 'CREATE_PRODUCT', 'products', $productId);
+            $conn->commit(); $inTx = false;
             header('Location: /admin/products/');
             exit;
+        } catch (mysqli_sql_exception $e) {
+            if ($inTx) $conn->rollback();
+            if ($imagePath !== null && is_file('/var/www/html' . $imagePath)) {
+                @unlink('/var/www/html' . $imagePath);
+            }
+            $error = ((int) $e->getCode() === 1062) ? 'Mã hàng đã tồn tại, vui lòng nhập mã khác.' : $e->getMessage();
         }
-
-        $error = 'Không thể thêm sản phẩm.';
-        $stmt->close();
     }
 }
 
+$pageTitle = 'Thêm sản phẩm';
 require_once '/var/www/src/includes/admin/header.php';
 require_once '/var/www/src/includes/admin/navbar.php';
 ?>
-
 <div class="container my-4">
-    <h1 class="h3 mb-4">Thêm sản phẩm mới</h1>
-
-    <?php if ($error !== ''): ?>
-        <div class="alert alert-danger"><?= htmlspecialchars($error) ?></div>
-    <?php endif; ?>
-
-    <form method="POST" action="" enctype="multipart/form-data" class="card shadow-sm p-4">
-        <div class="mb-3">
-            <label for="product_code" class="form-label">Mã sản phẩm</label>
-            <input type="text" class="form-control" id="product_code" name="product_code" required>
+    <h2 class="h4 mb-3">Thêm sản phẩm mới</h2>
+    <?php if ($error): ?><div class="alert alert-danger"><?= h($error) ?></div><?php endif; ?>
+    <form method="POST" enctype="multipart/form-data" class="card shadow-sm p-4">
+        <div class="row mb-3">
+            <div class="col-md-4"><label class="form-label">Mã hàng</label><input name="sku" class="form-control" value="<?= h($_POST['sku'] ?? '') ?>" required></div>
+            <div class="col-md-8"><label class="form-label">Tên sản phẩm</label><input name="product_name" class="form-control" value="<?= h($_POST['product_name'] ?? '') ?>" required></div>
         </div>
-
-        <div class="mb-3">
-            <label for="product_name" class="form-label">Tên sản phẩm</label>
-            <input type="text" class="form-control" id="product_name" name="product_name" required>
-        </div>
-
-        <div class="row">
-            <div class="col-md-6 mb-3">
-                <label for="category_id" class="form-label">Danh mục</label>
-                <select class="form-select" id="category_id" name="category_id" required>
+        <div class="row mb-3">
+            <div class="col-md-4">
+                <label class="form-label">Danh mục</label>
+                <select name="category_id" class="form-select" required>
                     <option value="">-- Chọn danh mục --</option>
-                    <?php if ($categories): ?>
-                        <?php while ($cat = $categories->fetch_assoc()): ?>
-                            <option value="<?= (int) $cat['CategoryID'] ?>">
-                                <?= htmlspecialchars($cat['CategoryName']) ?>
-                            </option>
-                        <?php endwhile; ?>
-                    <?php endif; ?>
+                    <?php foreach ($categories as $c): ?>
+                        <option value="<?= (int) $c['category_id'] ?>" <?= (int) ($_POST['category_id'] ?? 0) === (int) $c['category_id'] ? 'selected' : '' ?>><?= h($c['category_name']) ?></option>
+                    <?php endforeach; ?>
                 </select>
             </div>
-
-            <div class="col-md-6 mb-3">
-                <label for="supplier_id" class="form-label">Nhà cung cấp</label>
-                <select class="form-select" id="supplier_id" name="supplier_id" required>
+            <div class="col-md-4">
+                <label class="form-label">Nhà cung cấp</label>
+                <select name="supplier_id" class="form-select" required>
                     <option value="">-- Chọn nhà cung cấp --</option>
-                    <?php if ($suppliers): ?>
-                        <?php while ($sup = $suppliers->fetch_assoc()): ?>
-                            <option value="<?= (int) $sup['SupplierID'] ?>">
-                                <?= htmlspecialchars($sup['SupplierName']) ?>
-                            </option>
-                        <?php endwhile; ?>
-                    <?php endif; ?>
+                    <?php foreach ($suppliers as $s): ?>
+                        <option value="<?= (int) $s['supplier_id'] ?>" <?= (int) ($_POST['supplier_id'] ?? 0) === (int) $s['supplier_id'] ? 'selected' : '' ?>><?= h($s['supplier_name']) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-md-4"><label class="form-label">Đơn vị tính</label><input name="unit" class="form-control" placeholder="Cái, Hộp, Bộ..." value="<?= h($_POST['unit'] ?? '') ?>" required></div>
+        </div>
+        <div class="row mb-3">
+            <div class="col-md-3"><label class="form-label">Giá nhập (VNĐ)</label><input type="number" name="purchase_price" class="form-control" min="0" step="0.01" value="<?= h($_POST['purchase_price'] ?? 0) ?>" required></div>
+            <div class="col-md-3"><label class="form-label">Giá bán (VNĐ)</label><input type="number" name="selling_price" class="form-control" min="0" step="0.01" value="<?= h($_POST['selling_price'] ?? 0) ?>" required></div>
+            <div class="col-md-3"><label class="form-label">Số lượng tồn kho</label><input type="number" name="quantity" class="form-control" min="0" value="<?= h($_POST['quantity'] ?? 0) ?>" required></div>
+            <div class="col-md-3">
+                <label class="form-label">Kho lưu trữ</label>
+                <select name="warehouse_id" class="form-select" required>
+                    <?php foreach ($warehouses as $w):
+                        $selectedWh = isset($_POST['warehouse_id']) ? (int) $_POST['warehouse_id'] : (int) ($warehouses[0]['warehouse_id'] ?? 0);
+                    ?>
+                        <option value="<?= (int) $w['warehouse_id'] ?>" <?= $selectedWh === (int) $w['warehouse_id'] ? 'selected' : '' ?>><?= h($w['warehouse_name']) ?></option>
+                    <?php endforeach; ?>
                 </select>
             </div>
         </div>
-
-        <div class="row">
-            <div class="col-md-6 mb-3">
-                <label for="price" class="form-label">Giá (VNĐ)</label>
-                <input type="number" step="0.01" min="0" class="form-control" id="price" name="price" required>
-            </div>
-
-            <div class="col-md-6 mb-3">
-                <label for="stock_quantity" class="form-label">Số lượng tồn kho</label>
-                <input type="number" min="0" class="form-control" id="stock_quantity" name="stock_quantity" value="0" required>
-            </div>
-        </div>
-
-        <div class="mb-3">
-            <label for="unit" class="form-label">Đơn vị tính</label>
-            <input type="text" class="form-control" id="unit" name="unit" placeholder="Ví dụ: Cái, Hộp, Kg...">
-        </div>
-
-        <div class="mb-3">
-            <label for="description" class="form-label">Mô tả sản phẩm</label>
-            <textarea class="form-control" id="description" name="description" rows="4"></textarea>
-        </div>
-
-        <div class="mb-3">
-            <label for="image" class="form-label">Hình ảnh sản phẩm</label>
-            <input type="file" class="form-control" id="image" name="image" accept="image/jpeg,image/png,image/webp,image/gif">
-            <div class="form-text">Chấp nhận JPG, PNG, WEBP, GIF (tối đa 2MB).</div>
-        </div>
-
-        <div class="mb-3 form-check">
-            <input type="checkbox" class="form-check-input" id="is_active" name="is_active" value="1" checked>
-            <label class="form-check-label" for="is_active">Đang kinh doanh (IsActive)</label>
-        </div>
-
+        <div class="mb-3"><label class="form-label">Mô tả</label><textarea name="description" class="form-control" rows="3"><?= h($_POST['description'] ?? '') ?></textarea></div>
+        <div class="mb-3"><label class="form-label">Hình ảnh</label><input type="file" name="image" class="form-control" accept="image/*"></div>
         <div class="d-flex justify-content-between">
-            <a href="/admin/products/" class="btn btn-secondary">Quay lại danh sách</a>
-            <button type="submit" class="btn btn-primary">Lưu sản phẩm</button>
+            <a href="/admin/products/" class="btn btn-secondary">Quay lại</a>
+            <button class="btn btn-primary">Lưu sản phẩm</button>
         </div>
     </form>
 </div>
-
 <?php require_once '/var/www/src/includes/admin/footer.php'; ?>
